@@ -423,7 +423,7 @@ class Interpolation {
   /**
    * Linear.
    *
-   * Find value given time:
+   * Find value given time (extrapolates when `t` is outside `[0, 1]`):
    *
    *   lerp(10, 20, 0.5) // 15
    *
@@ -439,9 +439,9 @@ class Interpolation {
   /**
    * Reverse Linear.
    *
-   * Find time given value:
+   * Find time given value (returns `0` when `a === b`):
    *
-   *   lerp(10, 20, 15) // 0.5
+   *   rlerp(10, 20, 15) // 0.5
    *
    * @param {number} a Start
    * @param {number} b End
@@ -449,31 +449,40 @@ class Interpolation {
    * @returns {number}
    */
   static rlerp(a, b, v) {
+    if (a === b) {
+      return 0;
+    }
     return (v - a) / (b - a);
   }
 
   /**
    * Ease In Quad (^2) - Start slow, accelerate.
    *
-   * @param {number} a
-   * @param {number} b
-   * @param {number} t
+   * `t` is clamped to `[0, 1]` to prevent quadratic reversal outside the range.
+   *
+   * @param {number} a Start
+   * @param {number} b End
+   * @param {number} t Time [0; 1]
    * @returns {number}
    */
   static ease_in_quad(a, b, t) {
+    t = Math.min(1, Math.max(0, t));
     t = t * t;
     return this.lerp(a, b, t);
   }
 
   /**
-   * Eease Out Quad (^2) - Start fast, decelerate.
+   * Ease Out Quad (^2) - Start fast, decelerate.
    *
-   * @param {number} a
-   * @param {number} b
-   * @param {number} t
+   * `t` is clamped to `[0, 1]` to prevent quadratic reversal outside the range.
+   *
+   * @param {number} a Start
+   * @param {number} b End
+   * @param {number} t Time [0; 1]
    * @returns {number}
    */
   static ease_out_quad(a, b, t) {
+    t = Math.min(1, Math.max(0, t));
     t = 1 - (1 - t) * (1 - t);
     return this.lerp(a, b, t);
   }
@@ -481,12 +490,15 @@ class Interpolation {
   /**
    * Ease In-Out Quad (^2) - Start slow, accelerate, end slow.
    *
-   * @param {number} a
-   * @param {number} b
-   * @param {number} t
+   * `t` is clamped to `[0, 1]` to prevent quadratic reversal outside the range.
+   *
+   * @param {number} a Start
+   * @param {number} b End
+   * @param {number} t Time [0; 1]
    * @returns {number}
    */
   static ease_in_out_quad(a, b, t) {
+    t = Math.min(1, Math.max(0, t));
     if (t < 0.5) {
       t = 2 * t * t;
     } else {
@@ -498,12 +510,15 @@ class Interpolation {
   /**
    * Smoothstep (Smooth ease in-out).
    *
-   * @param {number} a
-   * @param {number} b
-   * @param {number} t
+   * `t` is clamped to `[0, 1]` to prevent cubic reversal outside the range.
+   *
+   * @param {number} a Start
+   * @param {number} b End
+   * @param {number} t Time [0; 1]
    * @returns {number}
    */
   static smoothstep(a, b, t) {
+    t = Math.min(1, Math.max(0, t));
     t = t * t * (3 - 2 * t);
     return this.lerp(a, b, t);
   }
@@ -517,20 +532,42 @@ class Interpolation {
    * P0 -         *  *
    *                P2
    *
+   * `alpha` controls knot parameterization and must be in `[0, 1]`:
+   *   - `0.0`: uniform (may form loops or cusps)
+   *   - `0.5`: centripetal (recommended; prevents cusps and self-intersections)
+   *   - `1.0`: chordal
+   *
    * @param {number[]} p0 Control point 1
    * @param {number[]} p1 Spline start
    * @param {number[]} p2 Spline end
    * @param {number[]} p3 Control point 2
-   * @param {number} t Time [0; 1]
-   * @param {number} alpha 0.5 = centripetal, 0 = uniform, 1 = chordal
+   * @param {number} t Time [0; 1] (clamped to `[0, 1]`)
+   * @param {number} [alpha=0.5] Knot parameterization in `[0, 1]`
    * @returns {number[]} [x, y]
+   * @throws {RangeError} If `alpha` is not a finite number in `[0, 1]`
    */
   static catmull_rom(p0, p1, p2, p3, t, alpha = 0.5) {
+    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+      throw new RangeError("alpha must be a finite number in [0, 1]");
+    }
+
+    t = Math.min(1, Math.max(0, t));
+
     const get_t = (t, alpha, p0, p1) => {
       const d = Vec2D.subtract(p1, p0);
       const a = Vec2D.dot_product(d, d);
       const b = a ** (alpha * 0.5);
       return b + t;
+    };
+
+    const interpolate_segment = (va, vb, ta, tb, time) => {
+      if (ta === tb) {
+        return va;
+      }
+      return Vec2D.add(
+        Vec2D.multiply_by_scalar(va, (tb - time) / (tb - ta)),
+        Vec2D.multiply_by_scalar(vb, (time - ta) / (tb - ta)),
+      );
     };
 
     const t0 = 0.0;
@@ -539,30 +576,12 @@ class Interpolation {
     const t3 = get_t(t2, alpha, p2, p3);
     t = this.lerp(t1, t2, t);
 
-    const A1 = Vec2D.add(
-      Vec2D.multiply_by_scalar(p0, (t1 - t) / (t1 - t0)),
-      Vec2D.multiply_by_scalar(p1, (t - t0) / (t1 - t0)),
-    );
-    const A2 = Vec2D.add(
-      Vec2D.multiply_by_scalar(p1, (t2 - t) / (t2 - t1)),
-      Vec2D.multiply_by_scalar(p2, (t - t1) / (t2 - t1)),
-    );
-    const A3 = Vec2D.add(
-      Vec2D.multiply_by_scalar(p2, (t3 - t) / (t3 - t2)),
-      Vec2D.multiply_by_scalar(p3, (t - t2) / (t3 - t2)),
-    );
-    const B1 = Vec2D.add(
-      Vec2D.multiply_by_scalar(A1, (t2 - t) / (t2 - t0)),
-      Vec2D.multiply_by_scalar(A2, (t - t0) / (t2 - t0)),
-    );
-    const B2 = Vec2D.add(
-      Vec2D.multiply_by_scalar(A2, (t3 - t) / (t3 - t1)),
-      Vec2D.multiply_by_scalar(A3, (t - t1) / (t3 - t1)),
-    );
-    const C = Vec2D.add(
-      Vec2D.multiply_by_scalar(B1, (t2 - t) / (t2 - t1)),
-      Vec2D.multiply_by_scalar(B2, (t - t1) / (t2 - t1)),
-    );
+    const A1 = interpolate_segment(p0, p1, t0, t1, t);
+    const A2 = interpolate_segment(p1, p2, t1, t2, t);
+    const A3 = interpolate_segment(p2, p3, t2, t3, t);
+    const B1 = interpolate_segment(A1, A2, t0, t2, t);
+    const B2 = interpolate_segment(A2, A3, t1, t3, t);
+    const C = interpolate_segment(B1, B2, t1, t2, t);
     return C;
   }
 }
